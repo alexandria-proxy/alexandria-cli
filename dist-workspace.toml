@@ -1,0 +1,27 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = []
+installers = []
+source-tarball = false
+checksum = "false"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[[dist.extra-artifacts]]
+build = ["bash", "sh/release.sh"]
+artifacts = [
+    "dist/alexandria-linux-amd64.tar.gz",
+    "dist/alexandria-linux-arm64.tar.gz",
+    "dist/alexandria-freebsd-amd64.tar.gz",
+    "dist/alexandria-freebsd-arm64.tar.gz",
+    "dist/alexandria-darwin-amd64.tar.gz",
+    "dist/alexandria-darwin-arm64.tar.gz",
+    "dist/digests.txt",
+]
