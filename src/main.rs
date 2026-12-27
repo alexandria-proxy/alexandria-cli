@@ -51,7 +51,7 @@ async fn run(inv: &inv) -> Result<u8, String> {
     let dirs = ipc::dirs::new(inv.val("dir").map(Path::new));
     let dir = &dirs.cfg;
     if inv.on("init-config") {
-        return cfg::init(dir).map(|()| 0).map_err(|err| err.to_string());
+        return svc::init_cfg(dir).await.map(|()| 0);
     }
     if inv.on("firewall") {
         return svc::firewall(&dirs)

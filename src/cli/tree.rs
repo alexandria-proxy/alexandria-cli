@@ -90,7 +90,6 @@ const reset_cmds: &[cmd] = &[
         0,
         0,
     ),
-    cmd::leaf("conf", &[], "", "Reset settings", &[], 0, 0),
     cmd::leaf("tun", &[], "", "Reset the TUN device and routes", &[], 0, 0),
 ];
 
@@ -210,7 +209,7 @@ pub(super) const root_cmd: cmd = cmd::parent(
         cmd::parent(
             "reset",
             &[],
-            "Reset data, settings or TUN state",
+            "Reset user data or TUN state",
             &[force_opt, verb_opt],
             reset_cmds,
         ),

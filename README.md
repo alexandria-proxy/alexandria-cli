@@ -13,8 +13,7 @@ Install a release with the client, engines, and `config.conf`:
 
     curl -fsSL https://raw.githubusercontent.com/alexandria-proxy/alexandria-cli/master/sh/install.sh | sh
 
-The installer preserves an existing configuration and uses `doas` for
-system paths.
+The installer preserves an existing configuration.
 
 To build the client and fetch the engines for your platform:
 
@@ -37,7 +36,8 @@ Run `alexandria-cli sub add URL` to add a subscription. Connect with
 the first connection. For a list of commands, run `alexandria-cli -help`.
 
 Configuration files are in `/etc/alexandria/` on Linux and
-`/usr/local/etc/alexandria/` on FreeBSD and macOS. Set `autostart=true`
+`/usr/local/etc/alexandria/` on FreeBSD and macOS. The user who installs
+Alexandria can edit `config.conf` with a regular editor. Set `autostart=true`
 in `config.conf` to connect automatically once the network is ready
 after the service starts. FreeBSD TUN requires `net.fibs >= 2` at boot
 and reserves FIB 1.

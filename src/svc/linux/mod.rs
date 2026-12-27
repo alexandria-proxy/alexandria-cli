@@ -11,7 +11,7 @@ use crate::cfg;
 use crate::ipc::dirs;
 
 use super::admin::{caller, cmd, elev, exe, lock, wait};
-use super::file::{conf_dir, trusted};
+use super::file::{conf_dir, init_cfg, trusted};
 pub(crate) use sock::{check, ready, sock_acl};
 use unit::{fw_path, fw_unit, our_fw, our_unit, ours, read_unit, unit, unit_path, write_unit};
 
@@ -149,11 +149,7 @@ async fn install(dirs: &dirs) -> Result<(), String> {
     let uid = caller().await?;
     let txt = unit(&exe, uid)?;
     let dir = &dirs.cfg;
-    if dir.exists() {
-        conf_dir(dir).map_err(|err| err.to_string())?;
-    }
-    cfg::init(dir).map_err(|err| err.to_string())?;
-    conf_dir(dir).map_err(|err| err.to_string())?;
+    init_cfg(dir, uid).map_err(|err| err.to_string())?;
     if group_entry().await?.is_none() {
         cmd(&group_tool("groupadd"), &["--system", group]).await?;
         let entry = group_entry()

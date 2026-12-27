@@ -15,6 +15,14 @@ pub use mac::run;
 pub(crate) use mac::{check, ensure};
 pub use uninstall::uninstall;
 
+pub async fn init_cfg(dir: &std::path::Path) -> Result<(), String> {
+    if dir == crate::cfg::sys_dir() && unsafe { libc::geteuid() } == 0 {
+        let _lock = admin::lock().map_err(|err| format!("service lock: {err}"))?;
+        return file::init_cfg(dir, admin::caller().await?).map_err(|err| err.to_string());
+    }
+    crate::cfg::init(dir).map_err(|err| err.to_string())
+}
+
 mod admin;
 #[cfg(any(target_os = "freebsd", target_os = "macos"))]
 mod bsd;

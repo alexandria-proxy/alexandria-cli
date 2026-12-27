@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::sub::hwid;
 
-pub(crate) use file::alt;
+pub(crate) use file::{alt, cfg_file, sys_dir};
 pub use file::{dir, file_err, init};
 use parse::ip_list;
 

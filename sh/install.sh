@@ -61,6 +61,16 @@ sha256_of() {
 	fi
 }
 
+check_path() {
+	if resolved=$(command -v alexandria-cli); then
+		if [ ! "$resolved" -ef "$bin/alexandria-cli" ]; then
+			printf 'alexandria-cli: PATH selects %s. Run %s/alexandria-cli.\n' "$resolved" "$bin" >&2
+		fi
+	else
+		printf 'alexandria-cli: add %s to PATH.\n' "$bin" >&2
+	fi
+}
+
 version=${ALEXANDRIA_VERSION:-}
 if [ -z "$version" ]; then
 	release=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1")
@@ -75,7 +85,7 @@ if [ "$force" != 1 ] && [ -x "$app/alexandria-cli" ] &&
 	[ "$(readlink "$bin/alexandria-cli" 2>/dev/null)" = "$app/alexandria-cli" ]; then
 	current=$("$app/alexandria-cli" -version 2>/dev/null | awk 'NR == 1 { print $NF }')
 	if [ "$current" = "$version" ]; then
-		if [ ! -f "$cfg/config.conf" ]; then
+		if [ ! -w "$cfg/config.conf" ]; then
 			install_dir "$app"
 			install_dir "$cfg"
 			[ "$(find "$app/alexandria-cli" -prune -type f -user 0 ! -perm -020 ! -perm -002 -print)" = "$app/alexandria-cli" ] ||
@@ -83,6 +93,7 @@ if [ "$force" != 1 ] && [ -x "$app/alexandria-cli" ] &&
 			admin "$app/alexandria-cli" -dir "$cfg" -init-config
 		fi
 		printf 'alexandria-cli %s is already installed\n' "$version"
+		check_path
 		exit 0
 	fi
 fi
@@ -143,3 +154,4 @@ admin install -m 755 "$stage/alexandria-cli" "$app/alexandria-cli"
 admin "$app/alexandria-cli" -dir "$cfg" -init-config
 admin ln -sf "$app/alexandria-cli" "$bin/alexandria-cli"
 printf 'Installed alexandria-cli %s. Configuration: %s/config.conf\n' "$version" "$cfg"
+check_path

@@ -8,9 +8,9 @@ use tokio::process::Command;
 
 use super::admin::{caller, cmd, elev, exe, lock, wait};
 use super::bsd::{ctl_uid, uid_key};
-use super::file::{conf_dir, trusted};
+use super::file::{conf_dir, init_cfg, trusted};
 use super::uninstall::remove_file;
-use crate::{cfg, ipc::dirs};
+use crate::ipc::dirs;
 
 const path: &str = "/usr/local/etc/rc.d/alexandria";
 const ctl: &str = "/usr/sbin/sysrc";
@@ -98,12 +98,12 @@ async fn change(dirs: &dirs, on: bool) -> Result<(), String> {
         return Err("/etc/rc.d/alexandria belongs to another installation".to_owned());
     }
     if !exists {
-        let txt = script(&exe()?, caller().await?)?;
+        let uid = caller().await?;
+        let txt = script(&exe()?, uid)?;
         let dir = Path::new(path).parent().expect("rc.d directory");
         mk_dir(dir, 0o755).map_err(|err| format!("{}: {err}", dir.display()))?;
         mk_dir(&dirs.cfg, 0o755).map_err(|err| format!("{}: {err}", dirs.cfg.display()))?;
-        conf_dir(&dirs.cfg).map_err(|err| err.to_string())?;
-        cfg::init(&dirs.cfg).map_err(|err| err.to_string())?;
+        init_cfg(&dirs.cfg, uid).map_err(|err| err.to_string())?;
         write(dir, &txt).map_err(|err| format!("{path}: {err}"))?;
     }
     cmd(ctl, &[&format!("{rcvar}=YES")]).await?;

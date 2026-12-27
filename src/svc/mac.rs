@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::admin::{caller, cmd, elev, exe, lock, wait};
 use super::bsd::ctl_uid;
-use super::file::{conf_dir, trust_exe, trusted};
+use super::file::{conf_dir, init_cfg, trust_exe, trusted};
 use super::plist;
-use crate::cfg;
 use crate::ipc::dirs;
 
 const ctl: &str = "/bin/launchctl";
@@ -72,10 +71,10 @@ async fn change(dirs: &dirs, on: bool) -> Result<(), String> {
         if loaded {
             return Err(format!("{target} belongs to another installation"));
         }
-        let txt = plist::make(&exe()?, caller().await?)?;
+        let uid = caller().await?;
+        let txt = plist::make(&exe()?, uid)?;
         mk_dir(&dirs.cfg, 0o755).map_err(|err| err.to_string())?;
-        conf_dir(&dirs.cfg).map_err(|err| err.to_string())?;
-        cfg::init(&dirs.cfg).map_err(|err| err.to_string())?;
+        init_cfg(&dirs.cfg, uid).map_err(|err| err.to_string())?;
         write(&txt).map_err(|err| format!("{path}: {err}"))?;
     }
     cmd(ctl, &["enable", target]).await?;

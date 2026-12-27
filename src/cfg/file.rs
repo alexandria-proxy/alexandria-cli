@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::cfg;
 use crate::sub::def_ua;
 
-const cfg_file: &str = "config.conf";
+pub(crate) const cfg_file: &str = "config.conf";
 
 #[derive(Debug)]
 pub struct file_err {
@@ -59,14 +59,15 @@ pub(crate) fn alt(alt_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 pub fn dir(alt_dir: Option<&Path>) -> PathBuf {
-    if let Some(path) = alt(alt_dir) {
-        return path;
-    }
+    alt(alt_dir).unwrap_or_else(|| sys_dir().to_owned())
+}
+
+pub(crate) fn sys_dir() -> &'static Path {
     #[cfg(target_os = "linux")]
-    return PathBuf::from("/etc/alexandria");
+    return Path::new("/etc/alexandria");
 
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    return PathBuf::from("/usr/local/etc/alexandria");
+    return Path::new("/usr/local/etc/alexandria");
 }
 
 pub fn init(dir: &Path) -> Result<(), file_err> {
@@ -89,7 +90,7 @@ fn write_def(dir: &Path, path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     let cfg = cfg::default();
-    let guard = cfg.guard(dir == self::dir(None));
+    let guard = cfg.guard(dir == sys_dir());
     let ips = cfg
         .doh_ips
         .iter()
