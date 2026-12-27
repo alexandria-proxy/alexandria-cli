@@ -19,7 +19,14 @@ pub(super) async fn conn(inv: &inv, dirs: &dirs) -> Result<u8, String> {
         arg: inv.args.first().cloned(),
         best: inv.on("best"),
     };
-    let out = match ipc::call(dirs, req()).await {
+    let res = ipc::call(dirs, req()).await;
+    #[cfg(target_os = "linux")]
+    let res = if matches!(&res, Err(call_err::remote(msg)) if dirs.sys && msg == ipc::vpn_off) {
+        Err(call_err::down)
+    } else {
+        res
+    };
+    let out = match res {
         Err(call_err::down) if dirs.sys => {
             crate::svc::ensure(dirs).await?;
             call(dirs, req()).await?
@@ -106,7 +113,7 @@ async fn stat_once(inv: &inv, dirs: &dirs) -> Result<u8, String> {
     } else {
         println!("dconn");
         if st.kill_switch {
-            println!("firewall   blocked");
+            println!("firewall   on");
         }
         if !st.error.is_empty() {
             err(&st.error);

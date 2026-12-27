@@ -4,10 +4,13 @@ mod xray;
 use std::net::IpAddr;
 
 #[cfg(target_os = "linux")]
+const tun_host: &str = "::1";
+
+#[cfg(target_os = "linux")]
 pub(crate) use sbox::guarded;
 pub use sbox::sbox;
 #[cfg(target_os = "linux")]
-pub(crate) use xray::guard::endpoints;
+pub(crate) use xray::guard::{endpoints, guard};
 pub(crate) use xray::http_port;
 pub use xray::{metrics_port, socks_port, xray};
 

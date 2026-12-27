@@ -1,6 +1,8 @@
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(target_os = "linux")]
+use std::net::IpAddr;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -32,7 +34,12 @@ pub(crate) struct spec {
     pub socks: u16,
     pub http: Option<u16>,
     pub metrics: Option<u16>,
+    pub probe: Option<u16>,
     pub guarded: bool,
+    #[cfg(target_os = "linux")]
+    pub eps: Vec<crate::net::guard::ep>,
+    #[cfg(target_os = "linux")]
+    pub mark: bool,
     #[cfg(target_os = "linux")]
     pub direct: bool,
 }
@@ -45,7 +52,7 @@ impl spec {
         tun: bool,
         logs: &Mutex<ring>,
         guarded: bool,
-        #[cfg(target_os = "linux")] attempt: usize,
+        #[cfg(target_os = "linux")] attempt: Option<usize>,
     ) -> Result<Self, String> {
         if tun && !root() {
             return Err("tun mode needs the daemon to run as root".to_owned());
@@ -56,25 +63,45 @@ impl spec {
         }
         let bin = bin(dirs, "xray")?;
         let port = mport(cfg.socks_port).map_err(|err| format!("metrics port: {err}"))?;
+        let probe = if guarded {
+            #[cfg(target_os = "linux")]
+            if attempt.is_some() {
+                Some(
+                    free_port(&[cfg.socks_port, cfg.socks_port + 1, port])
+                        .map_err(|err| format!("health check port: {err}"))?,
+                )
+            } else {
+                None
+            }
+            #[cfg(not(target_os = "linux"))]
+            None
+        } else {
+            None
+        };
         #[cfg(target_os = "linux")]
-        let xcfg = if guarded {
-            let (uid, _) = super::nobody().ok_or("cannot find the nobody account for Xray")?;
+        let dns = if guarded { res_addrs(cfg) } else { Vec::new() };
+        #[cfg(target_os = "linux")]
+        let (xcfg, eps, mark) = if guarded {
             let mut opts = cfg.clone();
             opts.resolve_srv = false;
             let mut val = conf::xray(raw, &opts, Some(port), false).await?;
-            if val["inbounds"].as_array().is_none_or(|ls| {
-                !ls.iter()
-                    .any(|ib| ib["protocol"] == "socks" && ib["listen"] == "127.0.0.1")
-            }) {
-                return Err("kill switch: Xray requires a loopback SOCKS inbound".to_owned());
-            }
-            let dns = crate::net::guard::doh(cfg);
-            crate::net::guard::allow(&[], &dns, uid).map_err(|err| err.to_string())?;
-            let eps = conf::endpoints(&mut val, cfg, attempt).await?;
-            crate::net::guard::allow(&eps, &[], uid).map_err(|err| err.to_string())?;
-            val
+            let mark = conf::guard(&mut val, cfg, &dns, probe, tun)?;
+            let eps = if let Some(attempt) = attempt {
+                let doh = crate::net::guard::doh(cfg);
+                crate::net::guard::allow(&[], &doh).map_err(|err| err.to_string())?;
+                let res = conf::endpoints(&mut val, cfg, attempt).await;
+                crate::net::guard::allow(&[], &[]).map_err(|err| err.to_string())?;
+                res?
+            } else {
+                Vec::new()
+            };
+            (val, eps, mark)
         } else {
-            conf::xray(raw, cfg, Some(port), tun).await?
+            (
+                conf::xray(raw, cfg, Some(port), tun).await?,
+                Vec::new(),
+                false,
+            )
         };
         #[cfg(not(target_os = "linux"))]
         let xcfg = conf::xray(raw, cfg, Some(port), tun).await?;
@@ -82,14 +109,11 @@ impl spec {
         let http = conf::http_port(&xcfg);
         let metrics = conf::metrics_port(&xcfg);
         #[cfg(target_os = "linux")]
-        let mut direct = false;
+        let mut direct = mark;
         let tun = if tun {
             let custom = tun_custom(dirs, cfg, logs).await?;
-            if guarded && (cfg.tun_dns.is_none() || custom.is_some()) {
-                return Err(
-                    "kill switch requires generated TUN configuration and a tunnel DNS server"
-                        .to_owned(),
-                );
+            if guarded && custom.is_some() {
+                return Err("kill switch requires generated TUN configuration".to_owned());
             }
             let bypass = if custom.is_none() {
                 let routes = route::load(&dirs.cfg).map_err(|err| err.to_string())?;
@@ -118,11 +142,12 @@ impl spec {
             let tcfg = {
                 #[cfg(target_os = "linux")]
                 let custom = if guarded {
-                    if crate::net::guard::tun_idx().is_some() {
-                        return Err("kill switch: TUN interface is already in use".to_owned());
-                    }
-                    direct = !bypass.is_empty();
-                    Some(conf::guarded(cfg, socks, &bypass))
+                    direct |= !bypass.is_empty();
+                    let dns = dns
+                        .first()
+                        .copied()
+                        .ok_or("kill switch requires a DNS server")?;
+                    Some(conf::guarded(cfg, socks, &bypass, dns))
                 } else {
                     custom
                 };
@@ -144,7 +169,12 @@ impl spec {
             socks,
             http,
             metrics,
+            probe,
             guarded,
+            #[cfg(target_os = "linux")]
+            eps,
+            #[cfg(target_os = "linux")]
+            mark: mark || (guarded && attempt.is_some()),
             #[cfg(target_os = "linux")]
             direct,
         })
@@ -152,15 +182,46 @@ impl spec {
 }
 
 fn mport(socks: u16) -> io::Result<u16> {
+    free_port(&[socks, socks + 1])
+}
+
+fn free_port(used: &[u16]) -> io::Result<u16> {
     let mut skipped = Vec::new();
     loop {
         let ln = TcpListener::bind((bind, 0))?;
         let port = ln.local_addr()?.port();
-        if port != socks && port != socks + 1 {
+        if !used.contains(&port) {
             return Ok(port);
         }
         skipped.push(ln);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn res_addrs(cfg: &cfg) -> Vec<IpAddr> {
+    let paths = ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"];
+    for path in paths {
+        let Ok(txt) = fs::read_to_string(path) else {
+            continue;
+        };
+        let mut addrs = Vec::new();
+        for ln in txt.lines() {
+            let mut fields = ln.split_whitespace();
+            if fields.next() == Some("nameserver")
+                && let Some(addr) = fields.next().and_then(|s| s.parse().ok())
+                && crate::net::guard::valid_addr(addr)
+                && addr != IpAddr::from([172, 19, 0, 2])
+                && addr != IpAddr::from([0xfd8a, 0xf05b, 0x3be6, 0, 0, 0, 0, 2])
+                && !addrs.contains(&addr)
+            {
+                addrs.push(addr);
+            }
+        }
+        if !addrs.is_empty() {
+            return addrs;
+        }
+    }
+    cfg.tun_dns.into_iter().collect()
 }
 
 async fn tun_custom(dirs: &dirs, cfg: &cfg, logs: &Mutex<ring>) -> Result<Option<Value>, String> {

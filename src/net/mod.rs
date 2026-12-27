@@ -98,7 +98,7 @@ async fn snap() -> io::Result<sig> {
 }
 
 fn tun(name: &str) -> bool {
-    ["tun", "utun", "sing-box", "singbox"]
+    ["tun", "utun", "sing-box", "singbox", "alexandria-tun"]
         .iter()
         .any(|pfx| name.starts_with(pfx))
 }
@@ -140,11 +140,23 @@ fn read(fd: &OwnedFd) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn sock() -> io::Result<OwnedFd> {
+    nl_sock(
+        libc::NETLINK_ROUTE,
+        (libc::RTMGRP_LINK
+            | libc::RTMGRP_IPV4_IFADDR
+            | libc::RTMGRP_IPV6_IFADDR
+            | libc::RTMGRP_IPV4_ROUTE
+            | libc::RTMGRP_IPV6_ROUTE) as u32,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn nl_sock(proto: i32, groups: u32) -> io::Result<OwnedFd> {
     let raw = unsafe {
         libc::socket(
             libc::AF_NETLINK,
             libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            libc::NETLINK_ROUTE,
+            proto,
         )
     };
     if raw < 0 {
@@ -153,11 +165,7 @@ fn sock() -> io::Result<OwnedFd> {
     let fd = unsafe { OwnedFd::from_raw_fd(raw) };
     let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    addr.nl_groups = (libc::RTMGRP_LINK
-        | libc::RTMGRP_IPV4_IFADDR
-        | libc::RTMGRP_IPV6_IFADDR
-        | libc::RTMGRP_IPV4_ROUTE
-        | libc::RTMGRP_IPV6_ROUTE) as u32;
+    addr.nl_groups = groups;
     let rc = unsafe {
         libc::bind(
             raw,

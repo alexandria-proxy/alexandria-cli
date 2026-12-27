@@ -24,6 +24,11 @@ pub(crate) async fn vpn_ok(socks: u16) -> bool {
     check(socks, false, Duration::from_millis(1300)).await
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn vpn_start(socks: u16) -> bool {
+    healthy(socks, false).await
+}
+
 async fn check(socks: u16, tun: bool, dur: Duration) -> bool {
     let Ok(tls) = native_tls::TlsConnector::new() else {
         return false;

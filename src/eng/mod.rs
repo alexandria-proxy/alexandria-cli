@@ -2,6 +2,8 @@ pub mod conf;
 #[cfg(target_os = "freebsd")]
 mod fbsd;
 mod health;
+#[cfg(target_os = "linux")]
+mod mark;
 mod metrics;
 mod prep;
 
@@ -23,7 +25,7 @@ use crate::diag::{ring, src};
 
 use health::healthy;
 #[cfg(target_os = "linux")]
-pub(crate) use health::vpn_ok;
+pub(crate) use health::{vpn_ok, vpn_start};
 pub(crate) use metrics::meter;
 pub(crate) use prep::spec;
 
@@ -40,8 +42,14 @@ impl sess {
         for port in std::iter::once(spec.socks)
             .chain(spec.http)
             .chain(spec.metrics)
+            .chain(spec.probe)
         {
             TcpListener::bind((bind, port)).map_err(|err| format!("port {port}: {err}"))?;
+        }
+        #[cfg(target_os = "linux")]
+        if spec.guarded && spec.tun.is_some() {
+            TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, spec.socks))
+                .map_err(|err| format!("SOCKS [::1]:{}: {err}", spec.socks))?;
         }
         let mut cmd = if cfg!(target_os = "freebsd") && spec.tun.is_some() {
             let mut cmd = Command::new("/usr/sbin/setfib");
@@ -58,6 +66,13 @@ impl sess {
             .stdin(Stdio::piped());
         if root() {
             let (uid, gid) = nobody().ok_or("cannot find the nobody account for Xray")?;
+            #[cfg(target_os = "linux")]
+            if spec.mark {
+                mark::child(&mut cmd, uid, gid);
+            } else {
+                cmd.uid(uid).gid(gid);
+            }
+            #[cfg(not(target_os = "linux"))]
             cmd.uid(uid).gid(gid);
         }
         self.procs
@@ -104,7 +119,7 @@ impl sess {
             sleep(Duration::from_millis(500)).await;
         }
         self.check()?;
-        if !healthy(spec.socks, spec.tun.is_some() && !spec.guarded).await {
+        if !spec.guarded && !healthy(spec.socks, spec.tun.is_some()).await {
             self.check()?;
             return Err("connection check failed".to_owned());
         }
@@ -276,7 +291,7 @@ fn root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-fn nobody() -> Option<(u32, u32)> {
+pub(crate) fn nobody() -> Option<(u32, u32)> {
     let mut usr = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut buf = vec![0; 16 << 10];
     let mut res = std::ptr::null_mut();

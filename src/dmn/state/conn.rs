@@ -26,6 +26,11 @@ impl state {
     pub(in crate::dmn) async fn net(&self, ready: bool) {
         let want = self.want.lock().await;
         let Some(mode) = want.clone() else {
+            #[cfg(target_os = "linux")]
+            if self.guarded && ready {
+                drop(want);
+                self.base().await;
+            }
             return;
         };
         let mut cancel = self.new_conn();
@@ -37,7 +42,7 @@ impl state {
                 biased;
                 _ = cancel.changed() => {}
                 mut link = self.link.lock() => {
-                    if let Err(err) = link.stop(self.guarded).await {
+                    if let Err(err) = link.pause(self.guarded).await {
                         self.log(lvl::warn, &err).await;
                     }
                     #[cfg(target_os = "linux")]
@@ -82,7 +87,7 @@ impl state {
         };
         if let Err(msg) = &res {
             if cancelled || !self.status.lock().await.0.connected {
-                if let Err(err) = link.stop(self.guarded).await {
+                if let Err(err) = link.pause(self.guarded).await {
                     self.log(lvl::warn, &err).await;
                 }
                 #[cfg(target_os = "linux")]
@@ -125,7 +130,7 @@ impl state {
         let last = self.last();
         if auto || self.guarded || self.status.lock().await.0.mode == "tun" {
             self.set_status(stat::default(), None).await;
-            link.stop(self.guarded).await?;
+            link.pause(self.guarded).await?;
         }
         let mut tried = None;
         if auto
@@ -212,9 +217,6 @@ impl state {
         sub: &sub_cache::sub,
         row: pick::row<'_>,
     ) -> Result<resp, String> {
-        if self.guarded {
-            link.stop(self.guarded).await?;
-        }
         let spec = {
             let _wr = if self.guarded {
                 Some(self.wr.lock().await)
@@ -229,36 +231,25 @@ impl state {
                 &self.logs,
                 self.guarded,
                 #[cfg(target_os = "linux")]
-                link.attempt,
+                Some(link.attempt),
             )
             .await?
         };
         self.set_status(stat::default(), None).await;
-        if !self.guarded {
-            link.stop(false).await?;
-        }
-        if let Err(msg) = link.sess.start(&spec, &self.logs).await {
-            if let Err(err) = link.stop(self.guarded).await {
-                self.log(lvl::warn, &err).await;
-            }
-            return Err(msg);
-        }
         #[cfg(target_os = "linux")]
         if self.guarded {
-            let idx = if mode == "tun" {
-                let idx = guard::tun_idx().ok_or("kill switch: TUN interface did not start")?;
-                guard::open(idx, spec.direct).map_err(|err| err.to_string())?;
-                Some(idx)
-            } else {
-                None
-            };
-            link.health = Some(super::health {
-                socks: spec.socks,
-                idx,
-                direct: spec.direct,
-                fail: 0,
-                next: Instant::now(),
-            });
+            self.start_guarded(link, &spec, mode).await?;
+            if !eng::vpn_start(spec.probe.expect("VPN health port")).await {
+                link.off()?;
+                return Err("connection check failed".to_owned());
+            }
+        }
+        if !self.guarded {
+            link.stop(false).await?;
+            if let Err(msg) = link.sess.start(&spec, &self.logs).await {
+                let _ = link.stop(false).await;
+                return Err(msg);
+            }
         }
         let id = sid::new(sub, row.srv);
         let st = stat {
@@ -280,7 +271,16 @@ impl state {
         link.metrics = spec
             .metrics
             .and_then(|port| eng::meter::new(port, !row.srv.is_json()));
-        if let Err(err) = self.save_last(&id).await {
+        #[cfg(target_os = "linux")]
+        if let Some(socks) = spec.probe {
+            link.health = Some(super::health {
+                socks,
+                st: st.clone(),
+                id: id.clone(),
+                next: Instant::now() + Duration::from_secs(5),
+            });
+        }
+        if let Err(err) = self.save_last(&id, mode).await {
             self.log(lvl::warn, &format!("cannot save last server: {err}"))
                 .await;
         }
@@ -293,6 +293,73 @@ impl state {
         Ok(resp::stat { st: Box::new(st) })
     }
 
+    #[cfg(target_os = "linux")]
+    async fn start_guarded(
+        &self,
+        link: &mut link,
+        spec: &eng::spec,
+        mode: &str,
+    ) -> Result<(), String> {
+        link.stop(true).await?;
+        if mode == "tun" && guard::tun_idx().is_some() {
+            return Err("kill switch: TUN interface is already in use".to_owned());
+        }
+        guard::allow(&spec.eps, &[]).map_err(|err| err.to_string())?;
+        let res = async {
+            link.sess.start(spec, &self.logs).await?;
+            if mode == "tun" {
+                let idx = guard::tun_idx().ok_or("kill switch: TUN interface did not start")?;
+                guard::open(idx).map_err(|err| err.to_string())?;
+                link.idx = Some(idx);
+            }
+            Ok(())
+        }
+        .await;
+        if res.is_err() {
+            if let Err(err) = link.stop(true).await {
+                self.log(lvl::warn, &err).await;
+            }
+        } else {
+            link.up = true;
+            link.direct = spec.direct;
+        }
+        res
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::dmn) async fn base(&self) {
+        let mut link = self.link.lock().await;
+        if !link.up
+            && !self.closed.load(Ordering::Relaxed)
+            && let Err(err) = self.start_base(&mut link).await
+        {
+            self.log(lvl::warn, &err).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn start_base(&self, link: &mut link) -> Result<(), String> {
+        let cfg = cfg::load(&self.dirs.cfg).map_err(|err| err.to_string())?;
+        let mode = self.last_mode().unwrap_or_else(|| cfg.mode.clone());
+        let subs = self.snap()?;
+        let last = self.last();
+        let first = last.as_ref().and_then(|id| find(&subs, id));
+        let rows = first
+            .into_iter()
+            .chain(pick::all(&subs).filter(|row| first.is_none_or(|first| first.num != row.num)));
+        for raw in rows.map(|row| row.srv.raw.as_str()).chain(std::iter::once(
+            "vless://00000000-0000-4000-8000-000000000000@192.0.2.1:443",
+        )) {
+            match eng::spec::new(&self.dirs, &cfg, raw, mode == "tun", &self.logs, true, None).await
+            {
+                Ok(spec) if spec.direct => return self.start_guarded(link, &spec, &mode).await,
+                Ok(_) => return Ok(()),
+                Err(err) => self.log(lvl::warn, &err).await,
+            }
+        }
+        Err("kill switch: failed to load direct routes".to_owned())
+    }
+
     pub(in crate::dmn) async fn tick(&self) {
         let Ok(mut link) = self.link.try_lock() else {
             return;
@@ -300,7 +367,7 @@ impl state {
         let check = link.sess.check();
         #[cfg(target_os = "linux")]
         let check = if self.guarded && check.is_ok() {
-            guard_check(link.health.as_mut()).await
+            guard_check(link.idx, self.fw_dirty.swap(false, Ordering::Relaxed))
         } else {
             check
         };
@@ -310,6 +377,9 @@ impl state {
             }
             #[cfg(target_os = "linux")]
             if self.guarded {
+                if let Err(err) = self.start_base(&mut link).await {
+                    self.log(lvl::warn, &err).await;
+                }
                 link.retry = Some(Instant::now() + Duration::from_secs(1));
             }
             self.log(lvl::warn, &error).await;
@@ -321,6 +391,31 @@ impl state {
                 None,
             )
             .await;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(health) = link.health.as_mut()
+            && Instant::now() >= health.next
+        {
+            let ok = eng::vpn_ok(health.socks).await;
+            health.next = Instant::now() + Duration::from_secs(if ok { 5 } else { 1 });
+            let was = self.status.lock().await.0.connected;
+            if ok && !was {
+                health.st.since = Utc::now().timestamp();
+                self.set_status(health.st.clone(), Some(health.id.clone()))
+                    .await;
+                self.log(lvl::info, "VPN connection restored").await;
+            } else if !ok && was {
+                let error = "VPN health check failed";
+                self.set_status(
+                    stat {
+                        error: error.to_owned(),
+                        ..stat::default()
+                    },
+                    None,
+                )
+                .await;
+                self.log(lvl::warn, error).await;
+            }
         }
         if let Some(metrics) = &mut link.metrics {
             metrics.poll().await;
@@ -337,38 +432,15 @@ impl state {
 }
 
 #[cfg(target_os = "linux")]
-async fn guard_check(health: Option<&mut super::health>) -> Result<(), String> {
-    if !guard::armed().map_err(|err| err.to_string())? {
-        return Err("VPN firewall rules are missing".to_owned());
+fn guard_check(idx: Option<u32>, dirty: bool) -> Result<(), String> {
+    if dirty && !guard::armed().map_err(|err| err.to_string())? {
+        guard::boot(true).map_err(|err| err.to_string())?;
+        let (uid, _) = eng::nobody().ok_or("cannot find the nobody account for Xray")?;
+        guard::live(uid).map_err(|err| err.to_string())?;
+        return Err("VPN firewall rules were removed".to_owned());
     }
-    let Some(health) = health else { return Ok(()) };
-    if health.idx.is_some_and(|idx| guard::tun_idx() != Some(idx)) {
+    if idx.is_some_and(|idx| guard::tun_idx() != Some(idx)) {
         return Err("TUN interface disappeared".to_owned());
-    }
-    let now = Instant::now();
-    if now < health.next {
-        return Ok(());
-    }
-    health.next = now
-        + Duration::from_secs(if health.direct || health.fail > 0 {
-            1
-        } else {
-            5
-        });
-    if eng::vpn_ok(health.socks).await {
-        health.fail = 0;
-        if health.direct {
-            guard::renew().map_err(|err| err.to_string())?;
-        }
-    } else {
-        if health.direct && health.fail == 0 {
-            guard::revoke().map_err(|err| err.to_string())?;
-        }
-        health.fail += 1;
-        if health.fail == 3 {
-            return Err("VPN health check failed".to_owned());
-        }
-        health.next = now + Duration::from_secs(1);
     }
     Ok(())
 }

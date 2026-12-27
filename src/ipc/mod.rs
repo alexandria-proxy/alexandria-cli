@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::{cfg, diag, sub::cache::sub};
 
 pub(crate) const ver: u8 = 1;
+#[cfg(target_os = "linux")]
+pub(crate) const vpn_off: &str = "VPN service is stopped";
 
 pub struct dirs {
     pub cfg: PathBuf,

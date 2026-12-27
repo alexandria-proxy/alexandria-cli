@@ -13,7 +13,10 @@ use crate::ipc::dirs;
 use super::admin::{caller, cmd, elev, exe, lock, wait};
 use super::file::{conf_dir, init_cfg, trusted};
 pub(crate) use sock::{check, ready, sock_acl};
-use unit::{fw_path, fw_unit, our_fw, our_unit, ours, read_unit, unit, unit_path, write_unit};
+use unit::{
+    fw_daemon, fw_path, fw_unit, our_fw, our_unit, ours, read_unit, unit, unit_path, unit_uid,
+    write_unit,
+};
 
 const name: &str = "alexandria.service";
 const fw_name: &str = "alexandria-firewall.service";
@@ -75,14 +78,17 @@ async fn change(dirs: &dirs, on: bool) -> Result<(), String> {
         (_, Some(txt)) if !our_unit(&txt) => {
             Err(format!("{unit_path} belongs to another installation"))
         }
-        (true, Some(_)) => {
-            if enable_fw(dirs).await? {
-                cmd(ctl, &["restart", name]).await?;
-            }
+        (true, Some(txt)) => {
+            enable_fw(dirs, &txt).await?;
             cmd(ctl, &["enable", "--now", name]).await.map(|_| ())
         }
         (true, None) => install(dirs).await,
-        (false, Some(_)) => remove().await,
+        (false, Some(txt)) => {
+            if !fw_enabled().map_err(|err| err.to_string())? {
+                enable_fw(dirs, &txt).await?;
+            }
+            remove().await
+        }
         (false, None) => Ok(()),
     }
 }
@@ -111,7 +117,7 @@ pub(super) async fn purge() -> Result<(), String> {
         None if Path::new("/run/systemd/system").is_dir() => chk_unit(name).await?,
         None => {}
     }
-    if fw {
+    if fw.is_some() {
         cmd(ctl, &["disable", "--now", fw_name]).await?;
         fs::remove_file(fw_path).map_err(|err| format!("{fw_path}: {err}"))?;
         cmd(ctl, &["daemon-reload"]).await?;
@@ -164,7 +170,7 @@ async fn install(dirs: &dirs) -> Result<(), String> {
     }
     write_unit(&txt).map_err(|err| format!("{unit_path}: {err}"))?;
     cmd(ctl, &["daemon-reload"]).await?;
-    enable_fw(dirs).await?;
+    enable_fw(dirs, &txt).await?;
     cmd(ctl, &["enable", "--now", name]).await.map(|_| ())
 }
 
@@ -185,30 +191,55 @@ pub fn firewall(dirs: &dirs) -> io::Result<()> {
     }
 }
 
-fn read_fw() -> Result<bool, String> {
+fn read_fw() -> Result<Option<String>, String> {
     match unit::read(fw_path).map_err(|err| err.to_string())? {
         Some(txt) if !our_fw(&txt) => Err(format!("{fw_path} belongs to another installation")),
-        Some(_) => Ok(true),
-        None => Ok(false),
+        txt => Ok(txt),
     }
 }
 
-async fn enable_fw(dirs: &dirs) -> Result<bool, String> {
+pub(crate) fn fw_enabled() -> io::Result<bool> {
+    unit::read(fw_path).map(|txt| txt.is_some_and(|txt| fw_daemon(&txt)))
+}
+
+async fn enable_fw(dirs: &dirs, txt: &str) -> Result<(), String> {
     conf_dir(&dirs.cfg).map_err(|err| err.to_string())?;
     let on = cfg::cfg::load(&dirs.cfg)
         .map_err(|err| err.to_string())?
         .guard(true);
-    if !on {
-        return Ok(false);
+    let fw = read_fw()?;
+    if !on && fw.is_none() {
+        return Ok(());
     }
-    let exists = read_fw()?;
-    if !exists {
-        chk_unit(fw_name).await?;
-        unit::write(fw_path, &fw_unit(&exe()?)?).map_err(|err| format!("{fw_path}: {err}"))?;
+    let new = fw.as_ref().is_none_or(|fw| !fw_daemon(fw));
+    let old = !txt.lines().any(|ln| ln == "RuntimeDirectoryPreserve=yes");
+    let changed = crate::net::guard::armed().unwrap_or(false) != on;
+    if new || old || changed {
+        cmd(ctl, &["stop", name]).await?;
+    }
+    if old || new {
+        let uid = unit_uid(txt).ok_or("invalid service control UID")?;
+        if old {
+            let txt = unit(&exe()?, uid)?;
+            unit::replace(unit_path, &txt).map_err(|err| format!("{unit_path}: {err}"))?;
+        }
+        if new {
+            let txt = fw_unit(&exe()?, uid)?;
+            if fw.is_some() {
+                unit::replace(fw_path, &txt)
+            } else {
+                chk_unit(fw_name).await?;
+                unit::write(fw_path, &txt)
+            }
+            .map_err(|err| format!("{fw_path}: {err}"))?;
+        }
         cmd(ctl, &["daemon-reload"]).await?;
     }
+    if (new || changed) && fw.is_some() {
+        cmd(ctl, &["restart", fw_name]).await?;
+    }
     cmd(ctl, &["enable", "--now", fw_name]).await?;
-    Ok(!exists)
+    Ok(())
 }
 
 fn group_tool(tool: &str) -> String {

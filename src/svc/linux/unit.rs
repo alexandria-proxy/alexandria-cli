@@ -47,8 +47,8 @@ pub(super) fn unit(exe: &Path, uid: u32) -> Result<String, String> {
     Ok(format!(
         "[Unit]\nDescription=Alexandria proxy\nAfter=alexandria-firewall.service\n\n\
 [Service]\nType=notify\nNotifyAccess=main\nUser=root\nGroup={group}\nUMask=0077\n\
-Environment={ctl_uid}={uid}\nUnsetEnvironment=ALEXANDRIA_DIR\n\
-RuntimeDirectory=alexandria\nRuntimeDirectoryMode=0751\n\
+Environment={ctl_uid}={uid}\nUnsetEnvironment=ALEXANDRIA_DIR ALEXANDRIA_FIREWALL\n\
+RuntimeDirectory=alexandria\nRuntimeDirectoryMode=0751\nRuntimeDirectoryPreserve=yes\n\
 CacheDirectory=alexandria\nCacheDirectoryMode=0700\n\
 ExecStart=\"{exe}\" -daemon -service\n\
 KillMode=mixed\nTimeoutStartSec=15s\nRestart=on-failure\nRestartSec=1s\n\n\
@@ -56,14 +56,18 @@ KillMode=mixed\nTimeoutStartSec=15s\nRestart=on-failure\nRestartSec=1s\n\n\
     ))
 }
 
-pub(super) fn fw_unit(exe: &Path) -> Result<String, String> {
+pub(super) fn fw_unit(exe: &Path, uid: u32) -> Result<String, String> {
     let exe = quote(exe)?;
     Ok(format!(
         "[Unit]\nDescription=VPN traffic filter\nDefaultDependencies=no\n\
 After=local-fs.target nftables.service firewalld.service\nWants=network-pre.target\n\
 Before=network-pre.target NetworkManager.service systemd-networkd.service iwd.service dhcpcd.service networking.service\n\n\
-[Service]\nType=oneshot\nRemainAfterExit=yes\nUnsetEnvironment=ALEXANDRIA_DIR\n\
-ExecStart=\"{exe}\" -firewall\n\n\
+[Service]\nType=notify\nNotifyAccess=main\nUser=root\nGroup={group}\nUMask=0077\n\
+Environment={ctl_uid}={uid}\nEnvironment=ALEXANDRIA_FIREWALL=1\nUnsetEnvironment=ALEXANDRIA_DIR\n\
+RuntimeDirectory=alexandria\nRuntimeDirectoryMode=0751\nRuntimeDirectoryPreserve=yes\n\
+CacheDirectory=alexandria\nCacheDirectoryMode=0700\n\
+ExecStart=\"{exe}\" -daemon -service\n\
+KillMode=mixed\nTimeoutStartSec=15s\nRestart=on-failure\nRestartSec=1s\n\n\
 [Install]\nWantedBy=multi-user.target\n\
 RequiredBy=NetworkManager.service systemd-networkd.service iwd.service dhcpcd.service networking.service\n"
     ))
@@ -71,9 +75,23 @@ RequiredBy=NetworkManager.service systemd-networkd.service iwd.service dhcpcd.se
 
 pub(super) fn our_fw(txt: &str) -> bool {
     txt.lines().any(|ln| ln == "Description=VPN traffic filter")
+        && (fw_daemon(txt)
+            || txt
+                .lines()
+                .any(|ln| ln.starts_with("ExecStart=\"") && ln.ends_with("\" -firewall")))
+}
+
+pub(super) fn fw_daemon(txt: &str) -> bool {
+    our_unit(txt)
         && txt
             .lines()
-            .any(|ln| ln.starts_with("ExecStart=\"") && ln.ends_with("\" -firewall"))
+            .any(|ln| ln == "Environment=ALEXANDRIA_FIREWALL=1")
+}
+
+pub(super) fn unit_uid(txt: &str) -> Option<u32> {
+    let uid = format!("Environment={ctl_uid}=");
+    txt.lines()
+        .find_map(|ln| ln.strip_prefix(&uid)?.parse().ok())
 }
 
 fn quote(exe: &Path) -> Result<String, String> {
@@ -93,6 +111,14 @@ pub(super) fn write_unit(txt: &str) -> io::Result<()> {
 }
 
 pub(super) fn write(path: &str, txt: &str) -> io::Result<()> {
+    put(path, txt, false)
+}
+
+pub(super) fn replace(path: &str, txt: &str) -> io::Result<()> {
+    put(path, txt, true)
+}
+
+fn put(path: &str, txt: &str, replace: bool) -> io::Result<()> {
     let path = Path::new(path);
     let dir = path.parent().expect("systemd directory");
     trusted(dir)?;
@@ -101,7 +127,11 @@ pub(super) fn write(path: &str, txt: &str) -> io::Result<()> {
         .tempfile_in(dir)?;
     fl.write_all(txt.as_bytes())?;
     fl.as_file().sync_all()?;
-    fl.persist_noclobber(path)?;
+    if replace {
+        fl.persist(path)?;
+    } else {
+        fl.persist_noclobber(path)?;
+    }
     Ok(())
 }
 
@@ -122,7 +152,7 @@ mod tests {
         assert!(!txt.lines().any(|ln| ln.starts_with('#')));
         assert!(!txt.contains("network-online.target"));
         assert!(txt.contains("Type=notify\n"));
-        let fw = fw_unit(Path::new("/usr/bin/true")).unwrap();
+        let fw = fw_unit(Path::new("/usr/bin/true"), 1000).unwrap();
         assert!(our_fw(&fw));
         assert!(fw.contains("Before=network-pre.target "));
         assert!(fw.contains("RequiredBy=NetworkManager.service systemd-networkd.service "));

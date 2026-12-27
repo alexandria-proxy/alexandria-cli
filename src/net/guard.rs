@@ -2,16 +2,18 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+use tokio::io::unix::AsyncFd;
 
 use crate::cfg::cfg;
 
 const table: &str = "alexandria";
 const owner: &str = "alexandria kill switch";
-const addr_mark: u32 = 0xa1730001;
+pub(crate) const addr_mark: u32 = 0xa1730001;
 const dns_mark: u32 = 0xa1730002;
 pub(crate) const direct_mark: u32 = 0xa1730003;
 pub(crate) const tun_name: &str = "alexandria-tun";
@@ -71,7 +73,7 @@ pub(crate) fn prep() -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn allow(vpn: &[ep], dns: &[ep], uid: u32) -> io::Result<()> {
+pub(crate) fn live(uid: u32) -> io::Result<()> {
     let cgroup = fs::read_to_string("/proc/self/cgroup")?;
     let path = cgroup
         .lines()
@@ -80,8 +82,15 @@ pub(crate) fn allow(vpn: &[ep], dns: &[ep], uid: u32) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("kill switch requires a dedicated cgroup v2 service"))?;
     let level = path.split('/').count();
     let scope = format!("socket cgroupv2 level {level} \"{path}\"");
-    let mut batch = ruleset(Some((&scope, uid)));
+    install(&ruleset(Some((&scope, uid))))
+}
+
+pub(crate) fn allow(vpn: &[ep], dns: &[ep]) -> io::Result<()> {
+    let mut batch = String::new();
     for (name, eps) in [("vpn", vpn), ("dns", dns)] {
+        for fam in [4, 6] {
+            writeln!(batch, "flush set inet {table} {name}{fam}").expect("String write");
+        }
         for ep in eps {
             let fam = if ep.addr.is_ipv4() { 4 } else { 6 };
             writeln!(
@@ -94,7 +103,7 @@ pub(crate) fn allow(vpn: &[ep], dns: &[ep], uid: u32) -> io::Result<()> {
             .expect("String write");
         }
     }
-    install(&batch)
+    nft(&batch)
 }
 
 pub(crate) fn doh(cfg: &cfg) -> Vec<ep> {
@@ -113,6 +122,26 @@ pub(crate) fn doh(cfg: &cfg) -> Vec<ep> {
         .collect()
 }
 
+pub(crate) fn doh_dev(addr: IpAddr) -> io::Result<String> {
+    let bin = bin("ip")?.ok_or_else(|| io::Error::other("kill switch requires iproute2"))?;
+    let data = output(Command::new(bin).args([
+        if addr.is_ipv4() { "-4" } else { "-6" },
+        "-j",
+        "route",
+        "get",
+        &addr.to_string(),
+        "mark",
+        &format!("{dns_mark:#x}"),
+    ]))?;
+    let routes: Vec<Value> = serde_json::from_slice(&data)?;
+    routes
+        .first()
+        .and_then(|route| route["dev"].as_str())
+        .filter(|dev| !matches!(*dev, "lo" | tun_name))
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("no physical route to {addr}")))
+}
+
 pub(crate) fn valid_addr(addr: IpAddr) -> bool {
     !addr.is_unspecified()
         && !addr.is_loopback()
@@ -128,30 +157,68 @@ pub(crate) fn tun_idx() -> Option<u32> {
     (idx != 0).then_some(idx)
 }
 
-pub(crate) fn open(idx: u32, direct: bool) -> io::Result<()> {
-    let batch = format!(
-        "add element inet {table} tun_if {{ {idx} }}\n{}",
-        if direct { lease_rules() } else { String::new() }
-    );
-    nft(&batch)
+pub(crate) fn open(idx: u32) -> io::Result<()> {
+    nft(&format!("add element inet {table} tun_if {{ {idx} }}\n"))
 }
 
-pub(crate) fn renew() -> io::Result<()> {
-    nft(&lease_rules())
-}
-
-pub(crate) fn revoke() -> io::Result<()> {
-    nft(&format!("flush set inet {table} alive\n"))
+pub(crate) fn close() -> io::Result<()> {
+    nft(&format!("flush set inet {table} tun_if\n"))
 }
 
 pub(crate) fn armed() -> io::Result<bool> {
     installed(&nft_bin()?)
 }
 
-fn lease_rules() -> String {
-    format!(
-        "flush set inet {table} alive\nadd element inet {table} alive {{ {direct_mark:#x} timeout 3s }}\n"
-    )
+pub(crate) fn watch() -> io::Result<AsyncFd<OwnedFd>> {
+    const nfnlgrp_nftables: u32 = 7;
+    let fd = super::nl_sock(libc::NETLINK_NETFILTER, 1 << (nfnlgrp_nftables - 1))?;
+    unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }
+        .map_err(|err| err.into_parts().1)
+}
+
+pub(crate) async fn changed(fd: &AsyncFd<OwnedFd>) -> io::Result<()> {
+    const nft_msg_deltable: u16 = (10 << 8) | 2;
+    let mut buf = [0u8; 8192];
+    loop {
+        let mut ready = fd.readable().await?;
+        let Ok(res) = ready.try_io(|fd| {
+            let n = unsafe {
+                libc::recv(
+                    fd.get_ref().as_raw_fd(),
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    libc::MSG_TRUNC,
+                )
+            };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }) else {
+            continue;
+        };
+        let n = match res {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) if n > buf.len() => return Ok(()),
+            Ok(n) => n,
+            Err(err) if err.raw_os_error() == Some(libc::ENOBUFS) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        let mut data = &buf[..n];
+        while let Some(hdr) = data.first_chunk::<16>() {
+            let len = u32::from_ne_bytes(hdr[..4].try_into().expect("netlink length")) as usize;
+            let msg = u16::from_ne_bytes([hdr[4], hdr[5]]);
+            if msg == nft_msg_deltable || len < hdr.len() {
+                return Ok(());
+            }
+            let Some(rest) = data.get(len.next_multiple_of(4)..) else {
+                break;
+            };
+            data = rest;
+        }
+    }
 }
 
 fn path_byte(ch: u8) -> bool {
@@ -181,11 +248,20 @@ add chain inet {table} route_out {{ type route hook output priority mangle; poli
         if name != "transit" {
             let iface = if name == "rx" { "iif" } else { "oif" };
             rule(&mut out, name, &format!("{iface}name \"lo\" accept"));
-            rule(&mut out, name, &format!("{iface} @tun_if accept"));
+            rule(
+                &mut out,
+                name,
+                &format!("{iface} @tun_if {iface}name \"{tun_name}\" accept"),
+            );
         }
     }
-    rule(&mut out, "transit", "oif @tun_if accept");
-    rule(&mut out, "transit", "iif @tun_if accept");
+    for iface in ["oif", "iif"] {
+        rule(
+            &mut out,
+            "transit",
+            &format!("{iface} @tun_if {iface}name \"{tun_name}\" accept"),
+        );
+    }
     for (name, mark, skuid) in [
         ("vpn", addr_mark, scope_uid.map(|(_, uid)| uid)),
         ("dns", dns_mark, scope_uid.map(|_| 0)),
@@ -200,10 +276,21 @@ add chain inet {table} route_out {{ type route hook output priority mangle; poli
                 let dst = format!("{proto} daddr . meta l4proto . th dport @{name}{fam}");
                 let src = format!("{proto} saddr . meta l4proto . th sport @{name}{fam}");
                 let sock = format!("meta skuid {uid} {scope}");
+                if mark == dns_mark {
+                    rule(
+                        &mut out,
+                        "route_out",
+                        &format!(
+                            "meta l4proto {{ tcp, udp }} {dst} {sock} meta mark 0 meta mark set {mark:#x}"
+                        ),
+                    );
+                }
                 rule(
                     &mut out,
-                    "route_out",
-                    &format!("meta l4proto {{ tcp, udp }} {dst} {sock} meta mark set {mark:#x}"),
+                    "tx",
+                    &format!(
+                        "meta l4proto {{ tcp, udp }} {dst} meta mark {mark:#x} ct direction original ct mark {mark:#x} accept"
+                    ),
                 );
                 rule(
                     &mut out,
@@ -229,23 +316,36 @@ add chain inet {table} route_out {{ type route hook output priority mangle; poli
             }
         }
     }
-    if let Some((scope, _)) = scope_uid {
+    if let Some((scope, uid)) = scope_uid {
         rule(
             &mut out,
             "tx",
-            &format!("meta skuid 0 {scope} meta mark @alive ct mark set {direct_mark:#x} accept"),
+            &format!(
+                "meta mark {direct_mark:#x} ct direction original ct mark {direct_mark:#x} accept"
+            ),
+        );
+        rule(
+            &mut out,
+            "tx",
+            &format!(
+                "meta skuid {{ 0, {uid} }} {scope} meta mark {direct_mark:#x} ct mark set {direct_mark:#x} accept"
+            ),
         );
         rule(
             &mut out,
             "eg",
-            &format!("meta mark @alive ct mark {direct_mark:#x} accept"),
+            &format!("meta mark {direct_mark:#x} ct mark {direct_mark:#x} accept"),
         );
-        rule(&mut out, "rx", "ct direction reply ct mark @alive accept");
+        rule(
+            &mut out,
+            "rx",
+            &format!("ct direction reply ct mark {direct_mark:#x} accept"),
+        );
         rule(
             &mut out,
             "rx",
             &format!(
-                "meta l4proto {{ {}, {} }} ct state related ct mark {{ {addr_mark:#x}, {dns_mark:#x} }} accept",
+                "meta l4proto {{ {}, {} }} ct state related ct mark {{ {addr_mark:#x}, {dns_mark:#x}, {direct_mark:#x} }} accept",
                 libc::IPPROTO_ICMP,
                 libc::IPPROTO_ICMPV6,
             ),
@@ -406,5 +506,43 @@ fn output(cmd: &mut Command) -> io::Result<Vec<u8>> {
             "kill switch: {}: {msg}",
             cmd.get_program().to_string_lossy(),
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter() {
+        let txt = ruleset(Some(("", 65534)));
+        assert!(txt.contains(&format!(
+            "meta mark {direct_mark:#x} ct mark set {direct_mark:#x}"
+        )));
+        if let Some(bin) = std::env::var_os("ALEXANDRIA_NFT_VERIFY") {
+            let mut fd = tempfile::tempfile().unwrap();
+            fd.write_all(txt.as_bytes()).unwrap();
+            fd.rewind().unwrap();
+            output(
+                Command::new(&bin)
+                    .args(["-c", "-f", "-"])
+                    .stdin(Stdio::from(fd)),
+            )
+            .unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let fd = watch().unwrap();
+                let name = format!("alexandria_test_{}", std::process::id());
+                run_nft(Path::new(&bin), &format!("add table inet {name}\n")).unwrap();
+                run_nft(Path::new(&bin), &format!("delete table inet {name}\n")).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(2), changed(&fd))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
+        }
     }
 }

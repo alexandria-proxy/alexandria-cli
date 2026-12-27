@@ -46,17 +46,19 @@ On Linux, `kill_switch=true` is the system service default. Install
 `nftables` and `iproute2`, use cgroup v2, and add a subscription before starting the
 service for the first time. Use `conn -t` for system-wide access.
 `conn -p` allows only applications using the local proxy.
-The `route` file enables direct connections in TUN mode while VPN
-connectivity is confirmed. Direct access expires three seconds after
-the last successful check.
+The `route` file enables direct connections in TUN mode. Supported Xray
+profiles can also route explicitly matched traffic to a `freedom` outbound.
+Both sets of rules apply while the VPN is down, including after `dconn` or
+`svc off`. DNS uses the system resolver's upstream address, with `tun_dns`
+as a fallback, and follows the routing rules.
 
-`dconn` and `svc off` leave the firewall in place. To restore direct
-access, set `kill_switch=false` and restart the service. After upgrading
-an existing installation, run `alexandria-cli svc on` to install the
-boot-time filter. Keep ruleset reloads from flushing the filter table.
-Disable flow offload. Protected TUN connections require the generated
-TUN configuration and `tun_dns`. Some custom Xray outbounds require
-`kill_switch=false`.
+The firewall service keeps routing direct traffic after the VPN service
+stops. To disable the filter, set `kill_switch=false` and run
+`alexandria-cli svc on`. Run the same command after upgrading an existing
+installation to update the firewall service. Keep ruleset reloads from
+flushing the filter table and disable flow offload. Protected TUN
+connections require the generated TUN configuration. Linux kernel 5.17
+or newer is required for marking Xray sockets.
 
 Run `alexandria-cli uninstall` to remove the script installation, service,
 and system data, including the configuration directory and subscriptions.

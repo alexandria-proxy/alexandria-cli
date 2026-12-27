@@ -122,14 +122,35 @@ fn resolve(
 }
 
 pub(crate) async fn lookup(cfg: &cfg, host: &str, tmo: Duration) -> Result<Vec<IpAddr>, String> {
-    let mut builder = http_client().timeout(tmo);
+    lookup_with(http_client(), cfg, host, tmo, &cfg.doh_ips).await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn lookup_via(
+    cfg: &cfg,
+    host: &str,
+    tmo: Duration,
+    dev: &str,
+    addr: IpAddr,
+) -> Result<Vec<IpAddr>, String> {
+    lookup_with(http_client().interface(dev), cfg, host, tmo, &[addr]).await
+}
+
+async fn lookup_with(
+    builder: ClientBuilder,
+    cfg: &cfg,
+    host: &str,
+    tmo: Duration,
+    addrs: &[IpAddr],
+) -> Result<Vec<IpAddr>, String> {
+    let mut builder = builder.timeout(tmo);
     if let Some(doh_host) = cfg.doh_url.domain() {
-        if cfg.doh_ips.is_empty() {
+        if addrs.is_empty() {
             if cfg.doh_force {
                 return Err("missing bootstrap addresses".to_owned());
             }
         } else {
-            builder = resolve(builder, doh_host, cfg.doh_ips.iter().copied());
+            builder = resolve(builder, doh_host, addrs.iter().copied());
         }
     }
     let client = builder.build().map_err(http_err)?;

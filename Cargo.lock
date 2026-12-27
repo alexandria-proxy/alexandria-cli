@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "alexandria-cli"
-version = "12.27.2026-1"
+version = "12.27.2026-2"
 dependencies = [
  "base64",
  "chrono",

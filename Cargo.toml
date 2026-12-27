@@ -1,6 +1,6 @@
 [package]
 name = "alexandria-cli"
-version = "12.27.2026-1"
+version = "12.27.2026-2"
 edition = "2024"
 license = "MPL-2.0"
 repository = "https://github.com/alexandria-proxy/alexandria-cli"
