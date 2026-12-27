@@ -1,0 +1,52 @@
+{
+  "version": "26.7.28",
+  "assets": {
+    "linux-amd64": {
+      "file": "Xray-linux-64.zip",
+      "sha256": "8195d909f1109b8f3d99eefe401a3c451d7bf4af71f24d3815420f77e5dd2a40"
+    },
+    "linux-arm64": {
+      "file": "Xray-linux-arm64-v8a.zip",
+      "sha256": "f5698bb218ada3b4022db26fafc39601c5f53b46b19eb76c9616325985807501"
+    },
+    "darwin-amd64": {
+      "file": "Xray-macos-64.zip",
+      "sha256": "812f7d9de6d3506795eabda2f6928ba301c632c3fe6fa39c52ea8e0ed9e4e244"
+    },
+    "darwin-arm64": {
+      "file": "Xray-macos-arm64-v8a.zip",
+      "sha256": "9b99a351febe31b7e0c7f22deeb1577a1da0b98aaa51aec7fd17832e68cf63d6"
+    },
+    "freebsd-amd64": {
+      "version": "26.11.9",
+      "file": "Xray-freebsd-64.zip",
+      "sha256": "d86d4b2c7498244b0aea8c936b59154b743401c6c0326c222ce367c229777ba6"
+    },
+    "freebsd-arm64": {
+      "version": "26.11.9",
+      "file": "Xray-freebsd-arm64-v8a.zip",
+      "sha256": "d6d06f71daf393056fa4266c0eba8eaca6ebd0f227e6e3fa126fbf5edf249c8b"
+    }
+  },
+  "singbox": {
+    "version": "1.12.12",
+    "assets": {
+      "linux-amd64": {
+        "file": "sing-box-1.12.12-linux-amd64.tar.gz",
+        "sha256": "7c103cb2f9a7dc54cb82962043596718ed27989a478d6405f0939a9b775f889f"
+      },
+      "linux-arm64": {
+        "file": "sing-box-1.12.12-linux-arm64.tar.gz",
+        "sha256": "fbdafe76b417ef96abea90d450859db9eb97f411abdf9be7cd7204695892c8f7"
+      },
+      "darwin-amd64": {
+        "file": "sing-box-1.12.12-darwin-amd64.tar.gz",
+        "sha256": "d01ebfd7c1ad3ea559b89451a3643b662eb90ed4c78bca93bb4ddecdeb2bb01a"
+      },
+      "darwin-arm64": {
+        "file": "sing-box-1.12.12-darwin-arm64.tar.gz",
+        "sha256": "b85881fdb9a10fbe2bc0dedb6c36a03af9c31aec870654d0bb49bab2b8e1f58a"
+      }
+    }
+  }
+}

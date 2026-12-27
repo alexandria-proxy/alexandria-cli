@@ -1,0 +1,161 @@
+# GENERAL
+
+# Default connection mode. The conn -p and conn -t flags override it.
+# args: proxy | tun
+mode=
+
+# Block direct traffic when the VPN is unavailable.
+# args: true | false
+kill_switch=
+
+# Connect once the network is ready after daemon startup.
+# args: true | false
+autostart=
+
+# Server selection for automatic connections.
+# args: true (lowest latency first) | false (last working server first)
+autoconn_fastest=
+
+# Server order for ls and for conn without a server argument.
+# args: default (subscription order) | ping (latency) | name
+sort=
+
+# SOCKS listen port on loopback. The HTTP proxy listens on port N+1.
+# args: 1-65534
+socks_port=
+
+# Address family for engine DNS lookups and proxy server resolution.
+# args: auto | ipv4 | ipv6
+prefer_ip=
+
+# Primary latency probe protocol. Batch probes fall back to the other protocol
+# if all probes fail.
+# args: tcp | icmp
+ping_proto=
+
+# Reserved for system proxy settings.
+# args: true | false
+sys_proxy=
+
+# XRAY
+
+# TCP fragmentation for outbound connections.
+# args: true | false
+frag=
+
+# Outbound traffic subject to fragmentation.
+# args: tlshello (TLS ClientHello) | 1-1 (first write) | 1-3 (first three writes)
+frag_packets=
+
+# Fragment length in bytes.
+# args: N | N-M
+frag_length=
+
+# Delay between fragments in milliseconds.
+# args: N | N-M
+frag_interval=
+
+# Multiplex connections on the proxy outbound.
+# args: true | false
+mux=
+
+# Multiplexing concurrency when mux is enabled.
+# args: 1-1024
+mux_conc=
+
+# Detect destination names from HTTP, TLS, or QUIC traffic at the proxy.
+# args: true | false
+sniff=
+
+# Use the system resolver in Xray. This setting takes precedence over dns_json.
+# args: true | false
+dns_local=
+
+# Retain the DNS section of subscription-provided Xray configurations.
+# args: true | false
+dns_json=
+
+# Resolve the proxy server hostname before starting Xray.
+# args: true | false
+dns_resolve=
+
+# TUN
+
+# TUN stack in generated sing-box configurations.
+# args: mixed | system | gvisor
+tun_stack=
+
+# DNS resolver in generated TUN configurations.
+# args: IPv4 or IPv6 address | off (system DNS)
+tun_dns=
+
+# TUN configuration source. A missing or empty custom file selects the default.
+# args: default (generated) | custom (tun.custom.json)
+tun_config=
+
+# SUBSCRIPTIONS
+
+# Reserved for scheduled subscription refresh.
+# args: true | false
+subs_auto=
+
+# Reserved refresh interval. Values are in hours.
+# args: 1-168 (optional h suffix)
+subs_interval=
+
+# Subscription request timeout in seconds, including DNS and redirects.
+# args: 1-60 (optional s suffix)
+subs_timeout=
+
+# Send X-Hwid, X-Device-Os, and X-Device-Model with subscription requests.
+# args: true | false
+subs_hwid=
+
+# X-Device-Os header when subs_hwid is enabled.
+# args: non-empty header value
+subs_hwid_os=
+
+# X-Device-Model header when subs_hwid is enabled.
+# args: non-empty header value
+subs_hwid_model=
+
+# HTTP User-Agent for subscription requests.
+# args: header value | empty (default)
+subs_ua=
+
+# DNS OVER HTTPS
+
+# DoH endpoint for subscription hostname resolution.
+# args: HTTPS URL without credentials or fragment
+doh_url=
+
+# Addresses used to reach a DoH endpoint by hostname. Required for such endpoints
+# when use_doh_force is enabled.
+# args: comma-separated IPv4 or IPv6 addresses | empty
+doh_bootstrap=
+
+# Require DoH for subscription hostnames, including redirects.
+# args: true | false (allow system DNS fallback)
+use_doh_force=
+
+# LOGGING
+
+# Enable in-memory log collection for the logs command.
+# args: true | false
+logs=
+
+# Collect daemon messages.
+# args: true | false
+logs_daemon=
+
+# Collect Xray output, including the FreeBSD TUN backend.
+# args: true | false
+logs_xray=
+
+# Collect sing-box output.
+# args: true | false
+logs_singbox=
+
+# Reserved byte limit. In-memory logs currently retain up to 2000 entries.
+# args: size (e.g. 200mb) | 0 (unlimited)
+logs_max=

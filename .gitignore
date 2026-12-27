@@ -1,0 +1,6 @@
+/alexandria-cli
+/dist/
+/.cores/
+/completions/
+*.out
+/target/

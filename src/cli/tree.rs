@@ -1,0 +1,237 @@
+use super::{cmd, force_opt, json_opt, opt, optval, program, ver_opt, verb_opt};
+
+const any: usize = usize::MAX;
+
+const sub_cmds: &[cmd] = &[
+    cmd::leaf(
+        "add",
+        &["a"],
+        "URL...",
+        "Add subscriptions",
+        &[verb_opt],
+        1,
+        any,
+    ),
+    cmd::leaf("ls", &["list"], "", "List subscriptions", &[json_opt], 0, 0),
+    cmd::leaf(
+        "up",
+        &["update"],
+        "[SUB]...",
+        "Update subscriptions",
+        &[verb_opt],
+        0,
+        any,
+    ),
+    cmd::leaf(
+        "rm",
+        &["remove"],
+        "SUB...",
+        "Remove subscriptions",
+        &[verb_opt],
+        1,
+        any,
+    ),
+    cmd::leaf(
+        "info",
+        &[],
+        "SUB...",
+        "Show traffic, expiry and provider links",
+        &[json_opt],
+        1,
+        any,
+    ),
+];
+
+const route_cmds: &[cmd] = &[
+    cmd::leaf("ls", &["list"], "", "List entries", &[json_opt], 0, 0),
+    cmd::leaf("add", &[], "ENTRY...", "Add entries", &[verb_opt], 1, any),
+    cmd::leaf(
+        "rm",
+        &["remove"],
+        "ENTRY...",
+        "Remove entries",
+        &[verb_opt],
+        1,
+        any,
+    ),
+    cmd::leaf("edit", &[], "", "Edit the list", &[], 0, 0),
+    cmd::leaf("path", &[], "", "Print the list path", &[], 0, 0),
+];
+
+const svc_cmds: &[cmd] = &[
+    cmd::leaf(
+        "on",
+        &["install"],
+        "",
+        "Install and start",
+        &[verb_opt],
+        0,
+        0,
+    ),
+    cmd::leaf(
+        "off",
+        &["uninstall"],
+        "",
+        "Stop and remove",
+        &[verb_opt],
+        0,
+        0,
+    ),
+    cmd::leaf("stat", &["status"], "", "Print on or off", &[], 0, 0),
+];
+
+const reset_cmds: &[cmd] = &[
+    cmd::leaf(
+        "user",
+        &[],
+        "",
+        "Reset subscriptions, settings and routes",
+        &[],
+        0,
+        0,
+    ),
+    cmd::leaf("conf", &[], "", "Reset settings", &[], 0, 0),
+    cmd::leaf("tun", &[], "", "Reset the TUN device and routes", &[], 0, 0),
+];
+
+pub(super) const root_cmd: cmd = cmd::parent(
+    program,
+    &[],
+    "Command-line proxy and TUN client",
+    &[
+        ver_opt,
+        opt::new("daemon", None, optval::boolval, ""),
+        opt::new("autoconnect", None, optval::boolval, ""),
+        opt::new("service", None, optval::boolval, ""),
+        opt::new("init-config", None, optval::boolval, ""),
+        opt::new("firewall", None, optval::boolval, ""),
+    ],
+    &[
+        cmd::leaf(
+            "conn",
+            &["connect", "c"],
+            "[SERVER]",
+            "Connect to a server",
+            &[
+                opt::new("tun", Some('t'), optval::boolval, "Use TUN mode"),
+                opt::new("proxy", Some('p'), optval::boolval, "Use proxy mode"),
+                opt::new(
+                    "best",
+                    Some('b'),
+                    optval::boolval,
+                    "Use the fastest working server in a subscription",
+                ),
+                verb_opt,
+            ],
+            0,
+            1,
+        ),
+        cmd::leaf(
+            "dconn",
+            &["disconnect", "d"],
+            "",
+            "Disconnect",
+            &[verb_opt],
+            0,
+            0,
+        ),
+        cmd::leaf(
+            "stat",
+            &["status", "st"],
+            "",
+            "Show connection status (exit 3 if disconnected)",
+            &[
+                json_opt,
+                opt::new(
+                    "quiet",
+                    Some('q'),
+                    optval::boolval,
+                    "Return exit status only",
+                ),
+                opt::new("watch", Some('w'), optval::boolval, "Update every second"),
+            ],
+            0,
+            0,
+        ),
+        cmd::leaf(
+            "ls",
+            &["list"],
+            "[SUB]...",
+            "List servers",
+            &[
+                opt::new(
+                    "sort",
+                    Some('s'),
+                    optval::text("ORDER"),
+                    "Sort by default, ping or name",
+                ),
+                opt::new("reverse", Some('r'), optval::boolval, "Reverse the order"),
+                opt::new("unique", Some('u'), optval::boolval, "Hide duplicates"),
+                json_opt,
+            ],
+            0,
+            any,
+        ),
+        cmd::leaf(
+            "ping",
+            &[],
+            "[SUB]...",
+            "Measure latency",
+            &[json_opt],
+            0,
+            any,
+        ),
+        cmd::parent("sub", &[], "Manage subscriptions", &[], sub_cmds),
+        cmd::leaf(
+            "logs",
+            &["log"],
+            "[FILTER]...",
+            "Print logs by source, level or word",
+            &[
+                opt::new("follow", Some('f'), optval::boolval, "Follow log output"),
+                opt::new(
+                    "lines",
+                    Some('n'),
+                    optval::text("NUM"),
+                    "Show the last NUM lines (default 50, 0 for all)",
+                ),
+            ],
+            0,
+            any,
+        ),
+        cmd::parent("route", &[], "Manage the TUN bypass list", &[], route_cmds),
+        cmd::parent(
+            "svc",
+            &["service"],
+            "Manage the system service",
+            &[],
+            svc_cmds,
+        ),
+        cmd::parent(
+            "reset",
+            &[],
+            "Reset data, settings or TUN state",
+            &[force_opt, verb_opt],
+            reset_cmds,
+        ),
+        cmd::leaf(
+            "uninstall",
+            &[],
+            "",
+            "Remove the installation and system data",
+            &[],
+            0,
+            0,
+        ),
+        cmd::leaf(
+            "completion",
+            &[],
+            "SHELL",
+            "Print a shell completion script",
+            &[],
+            1,
+            1,
+        ),
+        cmd::leaf("help", &[], "[COMMAND]...", "Display help", &[], 0, any),
+    ],
+);
